@@ -21,6 +21,7 @@ Variabili d'ambiente
   MIN_PRICE_UNCOMMON      prezzo minimo delle non comuni (default 0.50)
   MIN_PRICE_RARE          prezzo minimo di rare, rare mitiche e superiori (default 1.00)
   ROUND_PRICES            "true" = prezzi tondi: sotto 10 € ai 10 cent, fino a 100 € ai 50 cent, sopra all'euro (default true)
+  EXACT_PRICE_GAMES       giochi con lo stesso prezzo di CardTrader, senza ricarico, arrotondamenti e minimi (default "riftbound"; vuoto = nessuno)
   ORDERS_SINCE            data ISO: considera solo gli ordini Shopify da questa data (default: oggi)
   ONLY_SINGLES            "true" = sincronizza solo le carte singole (default true)
   CACHE_FILE              file cache dei blueprint (default .cache/blueprints.json)
@@ -1035,7 +1036,7 @@ def round_price(price):
     return float(units * step)
 
 
-def build_items(ct, cache, markup, min_price, only_singles, scryfall=None, piltover=None, rounding=True, min_by_tier=None):
+def build_items(ct, cache, markup, min_price, only_singles, scryfall=None, piltover=None, rounding=True, min_by_tier=None, exact_games=None):
     games = {g["id"]: (g.get("display_name") or g.get("name")) for g in as_list(ct.games())}
     single_cats = set()
     try:
@@ -1096,6 +1097,9 @@ def build_items(ct, cache, markup, min_price, only_singles, scryfall=None, pilto
         rarity = find_rarity(p.get("properties_hash"), {"rarity": bp.get("rarity")})
         tier = rarity_tier(rarity)
         price = max(price, min_price, (min_by_tier or {}).get(tier, 0))
+        if exact_games and game_tag(game_name) in exact_games:
+            # stesso prezzo di CardTrader: niente ricarico/sconto, arrotondamenti o minimi
+            price = round(float(cents or 0) / 100.0, 2)
 
         tags = [SYNC_TAG, "singola" if p.get("category_id") in single_cats else "cardtrader-altro"]
         gt = game_tag(game_name)
@@ -1396,6 +1400,7 @@ def main():
     min_price = env_float("MIN_PRICE", 0.10)
     rounding = env_bool("ROUND_PRICES", True)
     min_by_tier = {"uncommon": env_float("MIN_PRICE_UNCOMMON", 0.50), "rare": env_float("MIN_PRICE_RARE", 1.00)}
+    exact_games = {g.strip().lower() for g in os.environ.get("EXACT_PRICE_GAMES", "riftbound").split(",") if g.strip()}
     only_singles = env_bool("ONLY_SINGLES", True)
     since = os.environ.get("ORDERS_SINCE", "").strip() or datetime.now(timezone.utc).strftime("%Y-%m-%d")
     cache_path = os.environ.get("CACHE_FILE", ".cache/blueprints.json")
@@ -1458,7 +1463,8 @@ def main():
         log("CardTrader: scarico l'elenco delle espansioni…")
         cache.load_expansions()
     items = build_items(ct, cache, markup, min_price, only_singles,
-                        Scryfall() if hd_images else None, PiltoverArchive() if hd_images else None, rounding, min_by_tier)
+                        Scryfall() if hd_images else None, PiltoverArchive() if hd_images else None, rounding, min_by_tier,
+                        exact_games)
 
     def hd_available(it):
         """Controlla (una volta sola) che l'immagine HD esista davvero."""
