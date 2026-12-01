@@ -1255,6 +1255,22 @@ def version_info(bp, cache):
     return num, VERSION_IT.get(label.lower(), label) or "Normale"
 
 
+# Versioni ed espansioni da non mettere in negozio (Riftbound): legend plated/metal e Championship Promo
+EXCLUDE_EXPANSIONS = {"championship promo"}
+EXCLUDE_VERSION_WORDS = ("plated legend", "metal legend")
+
+
+def excluded_bp(bp, cache):
+    """True se la versione non va in negozio (vedi EXCLUDE_EXPANSIONS / EXCLUDE_VERSION_WORDS)."""
+    if not bp:
+        return False
+    exp = cache.data["expansions"].get(str(bp.get("expansion_id"))) or {}
+    if (exp.get("name") or "").strip().lower() in EXCLUDE_EXPANSIONS:
+        return True
+    label = version_info(bp, cache)[1].lower()
+    return any(w in label for w in EXCLUDE_VERSION_WORDS)
+
+
 def num_sort_key(num):
     import re
     m = re.match(r"([A-Za-z-]*?)-?(\d+)(.*)", num or "")
@@ -1308,7 +1324,7 @@ def build_groups(game_keyword, real_items, catalog, existing, cache):
     cat_by_key = dict(catalog)
     real_keys = set()
     for it in real_items:
-        if not it.get("bp_id"):
+        if not it.get("bp_id") or excluded_bp(bps.get(str(it["bp_id"])), cache):
             continue
         g = group_for(it["bp_id"])
         cimg = (cat_by_key.get(it["bp_key"]) or {}).get("images") or []
@@ -1323,7 +1339,7 @@ def build_groups(game_keyword, real_items, catalog, existing, cache):
         for sku, v in ex["variants"].items():
             if sku.startswith(SKU_PREFIX) and not sku[len(SKU_PREFIX):].startswith(CATALOG_SKU) and sku not in have:
                 bp_id = (v.get("bp") or "").split("-")[0]
-                if not bp_id or bp_id not in bps:
+                if not bp_id or bp_id not in bps or excluded_bp(bps[bp_id], cache):
                     continue
                 g = group_for(bp_id)
                 o = v["options"]
@@ -1333,7 +1349,7 @@ def build_groups(game_keyword, real_items, catalog, existing, cache):
                                       "qty": 0, "image": (cimg or [None])[0], "real": True, "keep_label": o.get("Versione")})
                 real_keys.add(v["bp"])
     for key, it in catalog.items():
-        if key in real_keys:
+        if key in real_keys or excluded_bp(bps.get(str(it["bp_id"])), cache):
             continue
         g = group_for(it["bp_id"])
         g["variants"].append({"sku": SKU_PREFIX + CATALOG_SKU + key, "bp": key, "bp_id": it["bp_id"], "foil": it["foil"],
@@ -1704,6 +1720,21 @@ def main():
         except Exception as e:
             errors += 1
             log(f"! Errore riordinando la collezione {g}: {e}")
+        # Schede rimaste solo con versioni escluse (legend plated/metal, Championship Promo): si tolgono
+        try:
+            bps_all = cache.data["blueprints"]
+            for key, have in ex_groups.items():
+                if key in groups or not have["variants"]:
+                    continue
+                vbps = [(v.get("bp") or "").split("-")[0] for v in have["variants"].values()]
+                if all(b and excluded_bp(bps_all.get(b), cache) for b in vbps):
+                    log(f"- Tolgo la scheda esclusa: {have.get('title') or key}")
+                    if not DRY_RUN:
+                        sh.delete_product(have["product_id"])
+                    g_deleted += 1
+        except Exception as e:
+            errors += 1
+            log(f"! Errore togliendo le schede escluse {g}: {e}")
         # Le vecchie schede (una per copia) spariscono quando la loro copia è già nella scheda raggruppata
         if True:  # i segnaposto vecchi si tolgono subito; le copie vere solo quando sono già nella scheda raggruppata
             try:
