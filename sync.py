@@ -48,7 +48,6 @@ SHOPIFY_API_VERSION = "2026-10"
 SYNC_TAG = "cardtrader"
 ORDER_DONE_TAG = "ct-synced"
 HD_TAG = "img-hd"
-JPG_TAG = "img-jpg"  # Magic: immagine Scryfall JPG (più leggera della PNG)
 CATALOG_TAG = "catalogo"  # carte del catalogo completo, mai avute in magazzino: esaurite e senza prezzo
 CATALOG_SKU = "BP-"  # SKU dei segnaposto: CT-BP-<blueprint>-<f|n>
 GROUP_TAG = "gruppo-carta"  # una scheda per carta, con versioni, condizioni e lingue come varianti
@@ -216,13 +215,12 @@ class Scryfall:
 
     @staticmethod
     def images_of(card):
-        """URL delle immagini JPG "large" (672x936) di una carta; 2 per le carte a doppia faccia.
-        Le JPG pesano molto meno delle PNG e sul sito si caricano più in fretta."""
-        if (card.get("image_uris") or {}).get("large"):
-            return [card["image_uris"]["large"]]
+        """URL delle immagini PNG (745x1040) di una carta; 2 per le carte a doppia faccia."""
+        if (card.get("image_uris") or {}).get("png"):
+            return [card["image_uris"]["png"]]
         out = []
         for face in card.get("card_faces") or []:
-            u = (face.get("image_uris") or {}).get("large")
+            u = (face.get("image_uris") or {}).get("png")
             if u:
                 out.append(u)
         return out
@@ -735,7 +733,7 @@ class Shopify:
         if d["productVariantsBulkUpdate"]["userErrors"]:
             raise RuntimeError(f"prezzo: {d['productVariantsBulkUpdate']['userErrors']}")
 
-    def replace_images(self, product_id, old_media_ids, urls, alt, tags=None):
+    def replace_images(self, product_id, old_media_ids, urls, alt):
         """Aggiunge le nuove immagini, poi cancella le vecchie e segna il prodotto come HD."""
         d = self.gql(
             """mutation($p: ProductUpdateInput!, $m: [CreateMediaInput!]) {
@@ -753,7 +751,7 @@ class Shopify:
                 log(f"  ! vecchie immagini non cancellate: {d['fileDelete']['userErrors']}")
         d = self.gql(
             "mutation($id: ID!, $tags: [String!]!) { tagsAdd(id: $id, tags: $tags) { userErrors { message } } }",
-            {"id": product_id, "tags": tags or [HD_TAG]},
+            {"id": product_id, "tags": [HD_TAG]},
         )
         if d["tagsAdd"]["userErrors"]:
             raise RuntimeError(f"tagsAdd: {d['tagsAdd']['userErrors']}")
@@ -1011,24 +1009,13 @@ class BlueprintCache:
         return self.data["blueprints"].get(key)
 
 
-def scryfall_jpg(u):
-    """URL Scryfall PNG (anche già in cache) -> JPG "large", molto più leggera."""
-    if "/png/" in u:
-        u = u.replace("/png/", "/large/", 1)
-        head, sep, tail = u.partition("?")
-        if head.endswith(".png"):
-            head = head[:-4] + ".jpg"
-        u = head + sep + tail
-    return u
-
-
 def pick_images(bp, gt, scry, pa, hd_on):
     """Sceglie l'immagine migliore: Scryfall (Magic), Piltover Archive (Riftbound), originale CardTrader (resto)."""
     preview = [bp["image"]] if bp.get("image") else []
     out = {"images": preview, "fallback": preview, "hd": False, "trusted": False}
     if not hd_on:
         return out
-    sf = [scryfall_jpg(u) for u in (scry.get(bp.get("scryfall_id") or "") or [])]
+    sf = scry.get(bp.get("scryfall_id") or "")
     if sf:
         return dict(out, images=sf, hd=True, trusted=True)
     if gt == "riftbound":
@@ -1039,11 +1026,6 @@ def pick_images(bp, gt, scry, pa, hd_on):
     if full:
         return dict(out, images=[full], hd=True)
     return out
-
-
-def is_jpg(it):
-    """True se l'immagine HD scelta è una JPG di Scryfall."""
-    return bool(it.get("images")) and "cards.scryfall.io/large/" in it["images"][0]
 
 
 def round_price(price):
@@ -1523,7 +1505,7 @@ def main():
                 log(f"+ Nuovo: {it['title']} — {it['qty']} pz a € {it['price']:.2f}")
                 if not DRY_RUN:
                     if hd_available(it):
-                        it = dict(it, tags=it["tags"] + [HD_TAG] + ([JPG_TAG] if is_jpg(it) else []))
+                        it = dict(it, tags=it["tags"] + [HD_TAG])
                     else:
                         it = dict(it, images=it["fallback"])
                     sh.create_product(it, location_id, publication_id)
@@ -1542,15 +1524,13 @@ def main():
             for k, v in it["mf"].items():
                 if ex["mf"].get(k) != v:
                     mf_todo.append((ex["product_id"], k, v))
-            needs_img = HD_TAG not in ex["tags"] or (is_jpg(it) and JPG_TAG not in ex["tags"])
-            if it["hd"] and needs_img and it["images"][0] not in cache.data["bad_urls"]:
+            if it["hd"] and HD_TAG not in ex["tags"] and it["images"][0] not in cache.data["bad_urls"]:
                 if img_done >= max_img:
                     img_pending += 1
                 elif hd_available(it):
                     log(f"🖼 Immagine HD: {it['title']}")
                     if not DRY_RUN:
-                        sh.replace_images(ex["product_id"], ex["media_ids"], it["images"], it["title"],
-                                          [HD_TAG] + ([JPG_TAG] if is_jpg(it) else []))
+                        sh.replace_images(ex["product_id"], ex["media_ids"], it["images"], it["title"])
                     img_done += 1
         except Exception as e:
             errors += 1
